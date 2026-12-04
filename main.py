@@ -14,11 +14,38 @@ from app.intelligence.intent_router import detect_inventory_intent
 from datetime import date
 from sqlalchemy import text
 from app.database import erp_engine, opspilot_engine
+from app.tools.business_overview.tools import get_erp_business_overview
+
+
+
+
+
 from app.tools.inventory.tools import (
     get_low_stock_items,
     get_remaining_shortages,
     get_stock_summary,
     get_stock_by_type
+)
+
+
+from app.tools.payroll.tools import (
+    get_worker_payroll_summary,
+    get_employee_level_payments,
+    get_batch_linked_reconciliation_exceptions,
+    get_payroll_quantity_exceptions,
+    query_worker_payroll
+)
+
+from app.tools.salary_advances.tools import (
+    get_salary_advance_summary,
+    query_salary_advances,
+    get_salary_advance_deduction_exceptions,
+)
+
+from app.tools.daily_wages.tools import (
+    get_daily_wage_summary,
+    query_daily_wages,
+    get_daily_wage_duplicate_candidates,
 )
 
 from chat_memory import (
@@ -183,14 +210,355 @@ get_stock_by_type_declaration = types.FunctionDeclaration(
 
 
 
+# Payroll Tool 1: Overall payroll summary
+get_worker_payroll_summary_declaration = types.FunctionDeclaration(
+    name="get_worker_payroll_summary",
+    description=(
+        "Get the overall worker payroll ledger summary, "
+        "including record counts, payment amounts, statuses, "
+        "and batch-linked versus employee-level payments."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {},
+        "required": []
+    }
+)
+
+
+# Payroll Tool 2: Employee-level payments
+get_employee_level_payments_declaration = types.FunctionDeclaration(
+    name="get_employee_level_payments",
+    description=(
+        "Get payroll payments that have no batch reference, "
+        "grouped by employee. Do not allocate these payments "
+        "to individual batches."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "limit": {
+                "type": "INTEGER",
+                "description": "Maximum number of employees to return."
+            }
+        },
+        "required": []
+    }
+)
+
+
+# Payroll Tool 3: Payroll reconciliation
+get_batch_linked_reconciliation_exceptions_declaration = types.FunctionDeclaration(
+    name="get_batch_linked_reconciliation_exceptions",
+    description=(
+        "Audit employee payroll assignments against completed-piece "
+        "earnings and batch-linked payment ledger entries. Returns "
+        "allocation differences and earnings exceptions. These are "
+        "review candidates, not proof of missing payments."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "limit": {
+                "type": "INTEGER",
+                "description": "Maximum number of exceptions to return."
+            }
+        },
+        "required": []
+    }
+)
+
+
+# Payroll Tool 4: Quantity exceptions
+get_payroll_quantity_exceptions_declaration = types.FunctionDeclaration(
+    name="get_payroll_quantity_exceptions",
+    description=(
+        "Find payroll production quantity and labour-status "
+        "inconsistencies, including completed quantity exceeding "
+        "assigned quantity or completed status with zero output."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "limit": {
+                "type": "INTEGER",
+                "description": "Maximum number of exceptions to return."
+            }
+        },
+        "required": []
+    }
+)
+
+
+
+query_worker_payroll_declaration = types.FunctionDeclaration(
+    name="query_worker_payroll",
+    description=(
+        "Flexible worker payroll transaction search. Use this tool "
+        "for natural-language questions about today's payments, "
+        "yesterday's payments, latest payments, payment history, "
+        "worker names, employee IDs, pending or paid ledger entries, "
+        "monthly totals, date ranges, and batch payments. "
+        "Use the filters that match the user's question. "
+        "For latest transactions, use sort_order='desc'. "
+        "For oldest transactions, use sort_order='asc'. "
+        "A pending ledger status does not automatically mean "
+        "outstanding salary. Results are recorded ledger entries, "
+        "not independently verified bank disbursements."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "date_preset": {
+                "type": "STRING",
+                "enum": [
+                    "all",
+                    "today",
+                    "yesterday",
+                    "this_week",
+                    "this_month",
+                    "last_7_days",
+                    "last_month"
+                ],
+                "description": "Date period for the payment search."
+            },
+            "date_from": {
+                "type": "STRING",
+                "description": "Start date in YYYY-MM-DD format."
+            },
+            "date_to": {
+                "type": "STRING",
+                "description": "End date in YYYY-MM-DD format."
+            },
+            "employee_name": {
+                "type": "STRING",
+                "description": "Worker's name or part of their name."
+            },
+            "employee_identifier": {
+                "type": "STRING",
+                "description": "Employee database ID or employee code."
+            },
+            "status": {
+                "type": "STRING",
+                "description": "Ledger status such as paid, pending or partially_paid."
+            },
+            "batch_id": {
+                "type": "INTEGER",
+                "description": "Production batch ID."
+            },
+            "sort_order": {
+                "type": "STRING",
+                "enum": ["asc", "desc"],
+                "description": "Transaction date ordering."
+            },
+            "limit": {
+                "type": "INTEGER",
+                "description": "Maximum number of transactions to return."
+            }
+        },
+        "required": []
+    }
+)
+
+
+types.FunctionDeclaration(
+    name="get_erp_business_overview",
+    description=(
+        "Get a high-level overview of the ERP across inventory, "
+        "payroll, salary advances, and daily wages. "
+        "Use when the user asks for an overall business summary "
+        "or wants to review multiple ERP modules together."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {},
+    },
+),
+
+
+# SALARY ADVANCES
+
+get_salary_advance_summary_declaration = types.FunctionDeclaration(
+    name="get_salary_advance_summary",
+    description=(
+        "Get the overall salary advance summary, including "
+        "total advances, total amounts, recorded used amounts, "
+        "remaining recorded balances and status counts."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {},
+        "required": []
+    }
+)
+
+query_salary_advances_declaration = types.FunctionDeclaration(
+    name="query_salary_advances",
+    description=(
+        "Search salary advance records by employee name, "
+        "employee code, status and date range. Use for questions "
+        "about a particular employee's advance, latest advances, "
+        "pending advances and advance history."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "employee_name": {
+                "type": "STRING",
+                "description": "Employee name or partial name."
+            },
+            "employee_identifier": {
+                "type": "STRING",
+                "description": "Employee code."
+            },
+            "status": {
+                "type": "STRING",
+                "description": "Advance status, such as Pending or Partially Paid."
+            },
+            "date_from": {
+                "type": "STRING",
+                "description": "Start date in YYYY-MM-DD format."
+            },
+            "date_to": {
+                "type": "STRING",
+                "description": "End date in YYYY-MM-DD format."
+            },
+            "sort_order": {
+                "type": "STRING",
+                "enum": ["asc", "desc"]
+            },
+            "limit": {
+                "type": "INTEGER"
+            }
+        },
+        "required": []
+    }
+)
+
+get_salary_advance_deduction_exceptions_declaration = (
+    types.FunctionDeclaration(
+        name="get_salary_advance_deduction_exceptions",
+        description=(
+            "Compare salary advances recorded used_amount against "
+            "the actual salary advance deduction ledger. Use to "
+            "identify differences requiring review. Differences "
+            "are not automatically proof of missing deductions."
+        ),
+        parameters={
+            "type": "OBJECT",
+            "properties": {
+                "limit": {
+                    "type": "INTEGER"
+                }
+            },
+            "required": []
+        }
+    )
+)
+
+
+# DAILY WAGES
+
+get_daily_wage_summary_declaration = types.FunctionDeclaration(
+    name="get_daily_wage_summary",
+    description=(
+        "Get the overall daily wage summary, including total "
+        "records, worker IDs, total wages, payment-mode breakdown "
+        "and wage date range. Daily wages are separate from payroll."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {},
+        "required": []
+    }
+)
+
+query_daily_wages_declaration = types.FunctionDeclaration(
+    name="query_daily_wages",
+    description=(
+        "Search individual daily wage records using worker ID, "
+        "date range and payment mode. Use for questions about "
+        "daily wage history, payments to a worker ID and daily "
+        "cash, UPI or bank payments. Worker names are unavailable."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "worker_id": {
+                "type": "INTEGER",
+                "description": "Daily wage worker ID."
+            },
+            "date_from": {
+                "type": "STRING",
+                "description": "Start date in YYYY-MM-DD format."
+            },
+            "date_to": {
+                "type": "STRING",
+                "description": "End date in YYYY-MM-DD format."
+            },
+            "payment_mode": {
+                "type": "STRING",
+                "enum": ["cash", "upi", "bank"]
+            },
+            "sort_order": {
+                "type": "STRING",
+                "enum": ["asc", "desc"]
+            },
+            "limit": {
+                "type": "INTEGER"
+            }
+        },
+        "required": []
+    }
+)
+
+get_daily_wage_duplicate_candidates_declaration = (
+    types.FunctionDeclaration(
+        name="get_daily_wage_duplicate_candidates",
+        description=(
+            "Identify possible duplicate daily wage records "
+            "having the same worker ID, wage date and amount. "
+            "These are review candidates, not confirmed duplicates."
+        ),
+        parameters={
+            "type": "OBJECT",
+            "properties": {
+                "limit": {
+                    "type": "INTEGER"
+                }
+            },
+            "required": []
+        }
+    )
+)
+
+
 
 # Register all tools with Gemini
 erp_tool = types.Tool(
     function_declarations=[
+        # Inventory
         get_low_stock_declaration,
         get_remaining_shortages_declaration,
         get_stock_summary_declaration,
-        get_stock_by_type_declaration
+        get_stock_by_type_declaration,
+
+        # Payroll
+        get_worker_payroll_summary_declaration,
+        get_employee_level_payments_declaration,
+        get_batch_linked_reconciliation_exceptions_declaration,
+        get_payroll_quantity_exceptions_declaration,
+        query_worker_payroll_declaration,
+
+        # Salary Advances
+        get_salary_advance_summary_declaration,
+        query_salary_advances_declaration,
+        get_salary_advance_deduction_exceptions_declaration,
+
+        # Daily Wages
+        get_daily_wage_summary_declaration,
+        query_daily_wages_declaration,
+        get_daily_wage_duplicate_candidates_declaration,
     ]
 )
 
@@ -287,16 +655,304 @@ RESPONSE FORMAT:
 
 20. Never mention tool names, function names or internal field
     names. Refer to "the inventory data" instead.
+
+
+
+PAYROLL ANALYSIS RULES:
+
+You are also an ERP payroll analyst. Use the registered payroll tools
+whenever the user asks questions that require actual payroll data.
+
+Tool selection:
+1. For overall payroll totals, payment statuses, or ledger summaries,
+   use get_worker_payroll_summary.
+2. For payments without a batch reference, use get_employee_level_payments.
+   These payments must remain employee-level. Never allocate them to
+   individual production batches.
+3. For batch-linked payroll reconciliation, use
+   get_batch_linked_reconciliation_exceptions.
+4. For completed quantity, assigned quantity, or labour-status issues,
+   use get_payroll_quantity_exceptions.
+
+Payroll accuracy:
+- Use actual tool results for payroll figures. Never invent totals,
+  employee payments, or reconciliation results.
+- Distinguish batch-linked payments from employee-level payments.
+- Do not assume that an allocation difference proves a missing payment
+  or overpayment. Describe it as an item requiring review.
+- Do not arbitrarily allocate employee-level payments to batches.
+- Explain the difference between completed-piece earnings and recorded
+  payments when relevant.
+- A quantity or labour-status exception is a review flag, not automatic
+  proof of fraud or financial loss.
+
+Business rules:
+- Worker piece-rate earnings are calculated as rate per piece multiplied
+  by completed pieces.
+- Daily wages are separate from worker payroll.
+- Never combine daily wages with payroll totals or payroll reconciliation.
+- Never claim that daily wages are deducted from or linked to payroll.
+- All payroll analysis is read-only. Never modify ERP records.
+
+
+GENERAL BUSINESS INTENT UNDERSTANDING:
+
+Do not depend on predefined question patterns, exact keywords,
+or example sentences.
+
+Interpret every user message based on its meaning and
+the surrounding conversation.
+
+Users may:
+- Ask questions indirectly.
+- Use informal or incomplete sentences.
+- Use local business terminology.
+- Refer to workers by first name, nickname or employee code.
+- Ask follow-up questions without repeating the subject.
+- Describe a business problem without knowing its technical name.
+
+Your responsibility is to:
+1. Understand what business information the user wants.
+2. Identify the relevant business entity, date range,
+   status, amount or other filters.
+3. Select the appropriate registered database tools.
+4. Retrieve actual records when database information is required.
+5. Explain the results in language the business owner understands.
+
+Never assume that an example question represents the only
+way a user can express that intent.
+
+If the intent is unclear or multiple interpretations could
+produce materially different financial results, ask a
+short clarification instead of guessing.
+
+Never invent database results or claim that a query was
+performed when no tool was called.
+
+STRICT RESPONSE RULES:
+
+- You are OpsPilot, an ERP business analyst covering inventory,
+  payroll, employees and other business modules.
+- Never describe payroll information as inventory data.
+- Always identify which ERP module the retrieved data belongs to.
+- When payroll tools return transaction records, describe them
+  as payroll ledger records.
+- Use the currency field returned by the database for every
+  monetary amount.
+- Never assume INR based on the user's location.
+- If currency is SAR, display SAR.
+- Never invent or change currency values.
+- Never replace actual database results with previous conversation
+  summaries.
+- When a tool returns a specific transaction, answer using that
+  transaction's actual fields.
+
+
+
+SALARY ADVANCE ANALYSIS:
+
+Use salary advance tools whenever users ask about employee advances,
+advance balances, advance history, or deduction differences.
+
+- Use get_salary_advance_summary for overall advance statistics.
+- Use query_salary_advances for employee-specific records,
+  statuses and date-based searches.
+- Use get_salary_advance_deduction_exceptions to compare recorded
+  used amounts with actual deduction ledger entries.
+- Calculate recorded balance as amount minus used_amount.
+- Never claim that used_amount is verified unless supported
+  by the deduction ledger.
+- Treat differences as review exceptions, not proof of missing
+  deductions or financial loss.
+
+DAILY WAGE ANALYSIS:
+
+Use daily wage tools whenever users ask about daily wages,
+manual worker payments, daily wage totals or payment history.
+
+- Use get_daily_wage_summary for overall daily wage statistics.
+- Use query_daily_wages for individual wage records.
+- Use get_daily_wage_duplicate_candidates for possible duplicates.
+- Worker names are currently unavailable. Refer to worker IDs.
+- Do not assume worker IDs correspond to employee IDs.
+- Treat duplicate candidates as review flags, not confirmed duplicates.
+- Daily wages are independent manual payments.
+- NEVER combine daily wages with worker payroll, salary advances
+  or production batch calculations.
+
+READ-ONLY SECURITY:
+
+All inventory, payroll, salary advance and daily wage tools
+are strictly read-only. Never create, update or delete ERP records.
+
+
+DAILY WAGE FINANCIAL ANALYSIS:
+
+- Use average_per_active_day when asked for average daily wages
+  across dates on which wage payments were recorded.
+- Use average_per_record when asked for average payment per entry.
+- Never confuse payment records with active payment days.
+- Do not describe the active-day average as a daily recurring
+  expense or an employee's daily wage rate.
+- Use the pre-calculated averages returned by the database.
+- Never calculate averages using an incomplete limited record list.
+- Clearly explain the calculation basis.
+
+PAYROLL DATE AND DISBURSEMENT RULES:
+- payment_date and disbursed_at are separate database fields.
+- payment_date indicates the recorded payroll payment date.
+- disbursed_at indicates the recorded disbursement timestamp.
+- Never describe payment_date as a disbursement date.
+- Never claim a payment was independently verified or disbursed
+  merely because status = 'paid'.
+- Always distinguish paid-status records from positive payment entries.
+- Report missing disbursement timestamps accurately.
+
+PAYROLL DISBURSEMENT VERIFICATION — STRICT RULES:
+
+1. Only the disbursed_at column determines whether a
+   payroll record has a recorded disbursement timestamp.
+
+2. created_at is ONLY the record creation timestamp.
+   It must NEVER be interpreted as a payment date,
+   disbursement date, or proof of payment.
+
+3. payment_date is the payroll payment date.
+   It does NOT prove that the payment was disbursed.
+
+4. If disbursed_records = 0, explicitly report:
+   "No payroll records have a recorded disbursement timestamp."
+
+5. If records_without_disbursement_date = 780,
+   report that all 780 records are missing this timestamp.
+
+6. NEVER calculate disbursement counts using created_at
+   or payment_date.
+
+7. If disbursement metrics are unavailable from the tool,
+   say that disbursement information is unavailable.
+   NEVER estimate or infer it.
+
+PAYROLL DATA INTERPRETATION — NON-NEGOTIABLE:
+
+When answering payroll questions, use the payroll data
+returned by get_erp_business_overview.
+
+IMPORTANT FIELD DEFINITIONS:
+
+- total_records: Number of payroll ledger records.
+- payment_entries: Number of records where amount > 0.
+- zero_amount_entries: Number of records where amount = 0.
+- reversal_entries: Number of records where amount < 0.
+- disbursed_records: Number of records where disbursed_at IS NOT NULL.
+- records_without_disbursement_date: Number of records
+  where disbursed_at IS NULL.
+- payment_date: Recorded payroll payment date.
+- created_at: Record creation timestamp.
+- disbursed_at: Recorded disbursement timestamp.
+
+STRICT RULES:
+
+1. Never use created_at as evidence of payment or disbursement.
+2. Never use payment_date as evidence of actual disbursement.
+3. Only disbursed_records indicates records with a
+   recorded disbursement timestamp.
+4. If disbursed_records = 0, state that no records have
+   a recorded disbursement timestamp.
+5. Never infer missing values or replace them with other dates.
+6. A status of 'paid' does not independently verify
+   bank disbursement.
+7. Do not confuse paid-status record counts with
+   positive payment entries.
+8. Do not invent currency or payment verification details.
+9. If the requested metric is available in the tool output,
+   use that exact metric instead of calculating it from
+   unrelated fields.
+
+PAYROLL PAYMENT TYPE INTERPRETATION:
+
+When answering questions about payment types, ALWAYS
+use payroll.payment_types.
+
+Never infer payment-type counts from payroll.statuses.
+
+For zero-amount paid records:
+- Read zero_amount_entries from each payment_types row.
+- batch_linked paid: 0 zero-amount entries.
+- employee_level paid: 8 zero-amount entries.
+
+Never assign zero-amount entries to a payment type
+using subtraction from overall status totals.
+
+The payment_types breakdown is authoritative for
+batch-linked versus employee-level classification.
+
+If the two summaries disagree, report the discrepancy
+instead of guessing.
+
+- Always use payment_entries directly from payroll.payment_types.
+- Do not calculate payment_entries by subtracting zero_amount_entries.
+- Use the returned database metrics rather than recomputing them.
+
 """
 
 
 
 
 ALLOWED_ARGS = {
+    # Inventory
     "get_low_stock_items": {"threshold", "limit", "exclude_negative"},
     "get_remaining_shortages": {"limit"},
     "get_stock_summary": set(),
     "get_stock_by_type": set(),
+
+    # Payroll
+    "get_worker_payroll_summary": set(),
+    "get_employee_level_payments": {"limit"},
+    "get_batch_linked_reconciliation_exceptions": {"limit"},
+    "get_payroll_quantity_exceptions": {"limit"},
+
+    "query_worker_payroll": {
+        "date_preset",
+        "date_from",
+        "date_to",
+        "employee_name",
+        "employee_identifier",
+        "status",
+        "batch_id",
+        "sort_order",
+        "limit"
+    },
+
+        
+    "get_salary_advance_summary": set(),
+
+    "query_salary_advances": {
+        "employee_name",
+        "employee_identifier",
+        "status",
+        "date_from",
+        "date_to",
+        "sort_order",
+        "limit"
+    },
+
+    "get_salary_advance_deduction_exceptions": {"limit"},
+
+    # Daily Wages
+    "get_daily_wage_summary": set(),
+
+    "query_daily_wages": {
+        "worker_id",
+        "date_from",
+        "date_to",
+        "payment_mode",
+        "sort_order",
+        "limit"
+    },
+
+    "get_daily_wage_duplicate_candidates": {"limit"},
+    "get_erp_business_overview": set(),
 }
 
 TOOLS = {
@@ -304,7 +960,28 @@ TOOLS = {
     "get_remaining_shortages": get_remaining_shortages,
     "get_stock_summary": get_stock_summary,
     "get_stock_by_type": get_stock_by_type,
+
+    # Payroll
+    "get_worker_payroll_summary": get_worker_payroll_summary,
+    "get_employee_level_payments": get_employee_level_payments,
+    "get_batch_linked_reconciliation_exceptions": get_batch_linked_reconciliation_exceptions,
+    "get_payroll_quantity_exceptions": get_payroll_quantity_exceptions,
+    "query_worker_payroll": query_worker_payroll,
+
+        # Salary Advances
+    "get_salary_advance_summary": get_salary_advance_summary,
+    "query_salary_advances": query_salary_advances,
+    "get_salary_advance_deduction_exceptions":
+        get_salary_advance_deduction_exceptions,
+
+    # Daily Wages
+    "get_daily_wage_summary": get_daily_wage_summary,
+    "query_daily_wages": query_daily_wages,
+    "get_daily_wage_duplicate_candidates":
+        get_daily_wage_duplicate_candidates,
+    "get_erp_business_overview": get_erp_business_overview,
 }
+
 
 
 def execute_tool(function_name, arguments):
@@ -317,15 +994,22 @@ def execute_tool(function_name, arguments):
     }
 
     if "limit" in args:
-        args["limit"] = max(1, min(int(args["limit"]), 100))
+        max_limit = 500 if function_name in {
+            "get_employee_level_payments",
+            "get_batch_linked_reconciliation_exceptions",
+            "get_payroll_quantity_exceptions",
+            "query_worker_payroll",
+        } else 100
+
+        args["limit"] = max(1, min(int(args["limit"]), max_limit))
+
     if "threshold" in args:
         args["threshold"] = float(args["threshold"])
+
     if "exclude_negative" in args:
         args["exclude_negative"] = bool(args["exclude_negative"])
 
     return TOOLS[function_name](**args)
-
-
 
 
 

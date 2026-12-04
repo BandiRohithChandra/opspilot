@@ -8,6 +8,26 @@ def detect_inventory_intent(message: str, history=None):
     """
 
     text = message.lower().strip()
+        # Let Gemini handle payroll questions using payroll function calling.
+    payroll_keywords = [
+        "payroll",
+        "salary",
+        "salaries",
+        "employee payment",
+        "worker payment",
+        "wages",
+        "piece rate",
+        "completed pieces",
+        "employee-level payment",
+        "batch-linked payment",
+        "payroll reconciliation",
+        "payroll summary",
+        "salary advance",
+        "daily wage"
+    ]
+
+    if any(keyword in text for keyword in payroll_keywords):
+        return None
     selected_tools = []
 
     # 1. Overall inventory summary
